@@ -1,4 +1,4 @@
-```javascript
+
 // Мини-сервер для отправки 4-значных кодов в WhatsApp через Green-API
 // Переменные окружения на Render:
 //   GREEN_ID      — ваш idInstance из Green-API
@@ -128,4 +128,3 @@ const server = http.createServer(async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log("Shabnamstore OTP server listening on", PORT));
-```
