@@ -1,4 +1,4 @@
-```javascript
+
 // Мини-сервер для WhatsApp-кодов (Green-API) и скрытого прокси Gemini AI
 // Переменные окружения на Render:
 //   GREEN_ID      — ваш idInstance из Green-API
@@ -172,4 +172,4 @@ const server = http.createServer(async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log("Shabnamstore server listening on", PORT));
-```
+
