@@ -67,8 +67,8 @@ const server = http.createServer(async (req, res) => {
       const key = (process.env.GEMINI_KEY || "").trim();
       if (!key) return sendJson(res, 500, { error: { message: "На сервере не задан GEMINI_KEY" } });
 
-      const m1 = "gemini-3.5-flash-lite";
-      const m2 = "gemini-2.5-flash";
+      const m1 = "gemini-2.5-flash";
+      const m2 = "gemini-2.0-flash";
       const urls = key.startsWith("AQ.")
         ? [
             `https://aiplatform.googleapis.com/v1/publishers/google/models/${m1}:generateContent?key=${encodeURIComponent(key)}`,
@@ -85,10 +85,11 @@ const server = http.createServer(async (req, res) => {
 
       for (const u of urls) {
         try {
+          const bodyStr = JSON.stringify(payload);
           const r = await fetch(u, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
+            headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(bodyStr, "utf8")) },
+            body: bodyStr
           });
           const raw = await r.text();
           let data = {};
@@ -103,6 +104,113 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, lastStatus, lastData);
     } catch (e) {
       return sendJson(res, 500, { error: { message: e.message } });
+    }
+  }
+
+  
+  // Студийная обработка фото товара через Gemini Image (ключ только на сервере)
+  
+  // ИИ Фотостудия: 3 ракурса студийных фото + анализ пользы и популярности
+  if (req.method === "POST" && req.url === "/studio-angles") {
+    try {
+      const { imageBase64, mimeType } = await readBody(req);
+      const key = (process.env.GEMINI_KEY || "").trim();
+      if (!key) return sendJson(res, 500, { ok: false, error: "На сервере не задан GEMINI_KEY" });
+      if (!imageBase64) return sendJson(res, 400, { ok: false, error: "Нет фото" });
+
+      const mime = mimeType || "image/jpeg";
+      const anglePrompts = [
+        "Create a clean luxury e-commerce studio photo of this exact cosmetic product from the front on a smooth pastel marble pedestal, removing hands and room background completely, soft daylight, no price tags.",
+        "Create a clean luxury e-commerce studio photo of this exact cosmetic product viewed from a 45-degree three-quarter angle on a sleek stone pedestal with soft studio reflections, removing hands and background completely, no price tags.",
+        "Create an artistic close-up studio detail photo of this exact cosmetic product highlighting its label, texture, and luxury packaging on a soft matching surface, removing hands and room background completely, no price tags."
+      ];
+
+      async function genOne(prompt) {
+        for (const m of ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"]) {
+          try {
+            const u = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`;
+            const r = await fetch(u, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: prompt }, { inlineData: { mimeType: mime, data: imageBase64 } }] }],
+                generationConfig: { responseModalities: ["IMAGE", "TEXT"] }
+              })
+            });
+            const d = await r.json();
+            const parts = (d && d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || [];
+            const imgPart = parts.find(p => p.inlineData && p.inlineData.data);
+            if (r.ok && imgPart) return `data:${imgPart.inlineData.mimeType || "image/png"};base64,${imgPart.inlineData.data}`;
+          } catch (e) {}
+        }
+        return null;
+      }
+
+      async function analyzeInfo() {
+        try {
+          const u = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`;
+          const r = await fetch(u, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [
+                { text: 'Проанализируй этот косметический товар по фото. Верни ТОЛЬКО JSON: {"n":"Название и бренд","c":"face|makeup|hair|scent","s":"объём","qtag":"Популярный · Хорошее качество|Хит продаж · Отличное качество|Оригинал · Люкс качество","desc":"насколько популярен и чем хорош (2 предложения)","purpose":"для чего используется и насколько полезен для кожи/волос","use":"как применять"}. Пиши по-русски.' },
+                { inlineData: { mimeType: mime, data: imageBase64 } }
+              ] }]
+            })
+          });
+          const d = await r.json();
+          const txt = d && d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts && d.candidates[0].content.parts[0] && d.candidates[0].content.parts[0].text;
+          const jm = txt && txt.match(/\{[\s\S]*\}/);
+          if (jm) return JSON.parse(jm[0]);
+        } catch (e) {}
+        return null;
+      }
+
+      const [a1, a2, a3, info] = await Promise.all([
+        genOne(anglePrompts[0]),
+        genOne(anglePrompts[1]),
+        genOne(anglePrompts[2]),
+        analyzeInfo()
+      ]);
+      const angles = [a1, a2, a3].filter(Boolean);
+      if (!angles.length && !info) return sendJson(res, 502, { ok: false, error: "ИИ-студия сейчас недоступна" });
+      return sendJson(res, 200, { ok: true, angles, info });
+    } catch (e) {
+      return sendJson(res, 500, { ok: false, error: e.message });
+    }
+  }
+
+  if (req.method === "POST" && req.url === "/studio-photo") {
+    try {
+      const { imageBase64, mimeType, stylePrompt } = await readBody(req);
+      const key = (process.env.GEMINI_KEY || "").trim();
+      if (!key) return sendJson(res, 500, { ok: false, error: "На сервере не задан GEMINI_KEY" });
+      if (!imageBase64) return sendJson(res, 400, { ok: false, error: "Нет фото" });
+      const prompt = stylePrompt || "Create a clean luxury e-commerce studio product photo of this exact cosmetic item, removing hands and room background completely. Place it upright on a soft pastel marble pedestal with gentle studio lighting and subtle matching tones.";
+      const models = ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"];
+      for (const m of models) {
+        try {
+          const u = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`;
+          const r = await fetch(u, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: prompt }, { inlineData: { mimeType: mimeType || "image/jpeg", data: imageBase64 } }] }],
+              generationConfig: { responseModalities: ["IMAGE", "TEXT"] }
+            })
+          });
+          const d = await r.json();
+          const parts = (d && d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || [];
+          const imgPart = parts.find(p => p.inlineData && p.inlineData.data);
+          if (r.ok && imgPart) {
+            return sendJson(res, 200, { ok: true, dataUrl: `data:${imgPart.inlineData.mimeType || "image/png"};base64,${imgPart.inlineData.data}` });
+          }
+        } catch (e) {}
+      }
+      return sendJson(res, 502, { ok: false, error: "Модель генерации фото недоступна" });
+    } catch (e) {
+      return sendJson(res, 500, { ok: false, error: e.message });
     }
   }
 
@@ -172,4 +280,3 @@ const server = http.createServer(async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log("Shabnamstore server listening on", PORT));
-
